@@ -1,0 +1,11 @@
+# Private keys only (safe default)
+certs/*.key
+certs/*.pem
+certs/*.crt
+
+# OS/editor artifacts
+Thumbs.db
+.DS_Store
+
+# Logs
+*.log

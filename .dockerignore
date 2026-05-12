@@ -1,0 +1,11 @@
+.git
+.gitignore
+node_modules
+*.log
+Thumbs.db
+.DS_Store
+
+# Never send private keys in build context
+certs/*.key
+certs/*.pem
+certs/*.crt

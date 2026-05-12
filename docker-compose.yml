@@ -1,0 +1,23 @@
+services:
+  http2:
+    build:
+      context: .
+      dockerfile: HTTP2/${WEB_SERVER:-nginix}/Dockerfile
+    container_name: qnq_http2_${WEB_SERVER:-nginix}
+    ports:
+      - "8443:443"
+    volumes:
+      - ./certs:/certs:ro
+    restart: unless-stopped
+
+  quic:
+    build:
+      context: .
+      dockerfile: QUIC/${WEB_SERVER:-nginix}/Dockerfile
+    container_name: qnq_quic_${WEB_SERVER:-nginix}
+    ports:
+      - "9443:443/tcp"
+      - "9443:443/udp"
+    volumes:
+      - ./certs:/certs:ro
+    restart: unless-stopped
