@@ -2,22 +2,64 @@ services:
   http2:
     build:
       context: .
-      dockerfile: HTTP2/${WEB_SERVER:-nginix}/Dockerfile
-    container_name: qnq_http2_${WEB_SERVER:-nginix}
+      dockerfile: HTTP2/${WEB_SERVER:-nginx}/Dockerfile
+    container_name: http2
     ports:
-      - "8443:443"
+      - "${HTTP2_PORT:-8000}:443"
     volumes:
-      - ./certs:/certs:ro
+      - ./certs:/certs
+      - letsencrypt:/etc/letsencrypt
     restart: unless-stopped
 
   quic:
     build:
       context: .
-      dockerfile: QUIC/${WEB_SERVER:-nginix}/Dockerfile
-    container_name: qnq_quic_${WEB_SERVER:-nginix}
+      dockerfile: QUIC/${WEB_SERVER:-nginx}/Dockerfile
+    container_name: quic
     ports:
-      - "9443:443/tcp"
-      - "9443:443/udp"
+      - "${HTTP3_PORT:-8080}:443/tcp"
+      - "${HTTP3_PORT:-8080}:443/udp"
     volumes:
-      - ./certs:/certs:ro
+      - ./certs:/certs
+      - letsencrypt:/etc/letsencrypt
     restart: unless-stopped
+
+  prod:
+    build:
+      context: .
+      dockerfile: ${PROD_VERSION:-HTTP2}/${WEB_SERVER:-nginx}/Dockerfile
+    container_name: prod
+    ports:
+      - "80:80"
+      - "443:443/tcp"
+      - "443:443/udp"
+    volumes:
+      - ./certs:/certs
+      - letsencrypt:/etc/letsencrypt
+      - webroot:/var/www/certbot
+    restart: unless-stopped
+
+  certbot:
+    image: certbot/certbot:latest
+    container_name: certbot
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - webroot:/var/www/certbot
+    # Loop di rinnovo automatico ogni 24 ore
+    entrypoint: /bin/sh -c "trap exit TERM; while :; do certbot renew --quiet; sleep 24h & wait $${!}; done"
+    restart: unless-stopped
+
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    ports:
+      - "${PORTAINER_PORT:-9000}:9000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    restart: unless-stopped
+
+volumes:
+  letsencrypt:
+  webroot:
+  portainer_data:
