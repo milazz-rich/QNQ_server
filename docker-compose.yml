@@ -67,10 +67,14 @@ services:
     image: portainer/portainer-ce:latest
     container_name: portainer
     ports:
-      - "${PORTAINER_PORT:-9000}:9000"
+      - "${PORTAINER_PORT:-9443}:9443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - portainer_data:/data
+      - letsencrypt:/certs/letsencrypt:ro
+    command: >
+      --sslcert /certs/letsencrypt/live/milaz.it/fullchain.pem
+      --sslkey /certs/letsencrypt/live/milaz.it/privkey.pem
     restart: unless-stopped
 
 volumes:
