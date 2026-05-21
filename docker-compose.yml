@@ -1,4 +1,18 @@
 services:
+  http2_paths:
+    build:
+      context: .
+      dockerfile: HTTP2/nginx-paths/Dockerfile
+    container_name: http2_paths
+    ports:
+      - "${HTTP2_PATHS_PORT:-8443}:443"
+    volumes:
+      - ./certs:/certs
+      - letsencrypt:/etc/letsencrypt
+      - webroot:/var/www/certbot
+      - ./sites:/srv/sites:ro
+    restart: unless-stopped
+
   http2:
     build:
       context: .
