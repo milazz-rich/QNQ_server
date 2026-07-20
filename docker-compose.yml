@@ -1,68 +1,52 @@
+# Banco di prova per il confronto prestazionale HTTP/2 vs HTTP/3 (QUIC).
+#
+# Due motori paralleli, selezionabili via Docker Compose "profiles":
+#   - openlitespeed  -> profilo: ols
+#   - caddy          -> profilo: caddy
+# Ogni motore espone ENTRAMBI i protocolli (H2 su TCP, H3/QUIC su UDP) dalla
+# stessa istanza e config, cosi' il confronto H2 vs H3 non ha variabili
+# confondenti dovute a server diversi.
+#
+# Avvio:
+#   docker compose --profile ols   up -d --build   # solo OpenLiteSpeed
+#   docker compose --profile caddy up -d --build   # solo Caddy
+#   docker compose --profile all   up -d --build   # entrambi (confronto motori)
+#
+# Certificato: self-signed dedicato al testing (vedi certs/ e scripts/gen-cert.sh).
+
 services:
-  http2_paths:
+  ols:
+    profiles: ["ols", "all"]
     build:
       context: .
-      dockerfile: HTTP2/nginx-paths/Dockerfile
-    container_name: http2_paths
+      dockerfile: config/openlitespeed/Dockerfile
+    container_name: qnq_ols
     ports:
-      - "${HTTP2_PATHS_PORT:-443}:443"
+      - "${OLS_PORT:-8443}:443/tcp"
+      - "${OLS_PORT:-8443}:443/udp"
     volumes:
-      - ./certs:/certs
-      - letsencrypt:/etc/letsencrypt
-      - webroot:/var/www/certbot
-      - ./sites:/srv/sites:ro
+      - ./certs:/certs:ro
+      - ./benchmark:/srv/benchmark:ro
+      - ./content:/srv/content:ro
     restart: unless-stopped
 
-  http2:
+  caddy:
+    profiles: ["caddy", "all"]
     build:
       context: .
-      dockerfile: HTTP2/${WEB_SERVER:-nginx}/Dockerfile
-    container_name: http2
+      dockerfile: config/caddy/Dockerfile
+    container_name: qnq_caddy
     ports:
-      - "${HTTP2_PORT:-8000}:443"
+      - "${CADDY_PORT:-8444}:443/tcp"
+      - "${CADDY_PORT:-8444}:443/udp"
     volumes:
-      - ./certs:/certs
-      - letsencrypt:/etc/letsencrypt
+      - ./certs:/certs:ro
+      - ./benchmark:/srv/benchmark:ro
+      - ./content:/srv/content:ro
     restart: unless-stopped
 
-  quic:
-    build:
-      context: .
-      dockerfile: QUIC/${WEB_SERVER:-nginx}/Dockerfile
-    container_name: quic
-    ports:
-      - "${HTTP3_PORT:-8080}:443/tcp"
-      - "${HTTP3_PORT:-8080}:443/udp"
-    volumes:
-      - ./certs:/certs
-      - letsencrypt:/etc/letsencrypt
-    restart: unless-stopped
-
-  prod:
-    build:
-      context: .
-      dockerfile: ${PROD_VERSION:-HTTP2}/${WEB_SERVER:-nginx}/Dockerfile
-    container_name: prod
-    ports:
-      - "80:80"
-      - "443:443/tcp"
-      - "443:443/udp"
-    volumes:
-      - ./certs:/certs
-      - letsencrypt:/etc/letsencrypt
-      - webroot:/var/www/certbot
-    restart: unless-stopped
-
-  certbot:
-    image: certbot/certbot:latest
-    container_name: certbot
-    volumes:
-      - letsencrypt:/etc/letsencrypt
-      - webroot:/var/www/certbot
-    # Loop di rinnovo automatico ogni 24 ore
-    entrypoint: /bin/sh -c "trap exit TERM; while :; do certbot renew --quiet; sleep 24h & wait $${!}; done"
-    restart: unless-stopped
-
+  # UI di gestione dei container (ortogonale al benchmark). Nessun profilo:
+  # parte sempre. Usa lo stesso certificato self-signed del banco di prova.
   portainer:
     image: portainer/portainer-ce:latest
     container_name: portainer
@@ -71,13 +55,11 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - portainer_data:/data
-      - letsencrypt:/certs/letsencrypt:ro
+      - ./certs:/certs:ro
     command: >
-      --sslcert /certs/letsencrypt/live/milaz.it/fullchain.pem
-      --sslkey /certs/letsencrypt/live/milaz.it/privkey.pem
+      --sslcert /certs/milaz.it.crt
+      --sslkey /certs/milaz.it.key
     restart: unless-stopped
 
 volumes:
-  letsencrypt:
-  webroot:
   portainer_data:

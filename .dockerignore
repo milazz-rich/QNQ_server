@@ -1,11 +1,21 @@
+# I Dockerfile copiano SOLO i file sotto config/. Tutto il resto (in
+# particolare i mirror pesanti di content/, montati poi come volume) non
+# deve entrare nel build context.
 .git
 .gitignore
-node_modules
+.dockerignore
+
+# Mirror pesanti: montati a runtime come volume read-only, mai nel build.
+content/
+
+# Certificati: montati a runtime come volume, mai copiati nell'immagine.
+certs/
+
+# benchmark/ e' montato come volume; non serve nel build context.
+benchmark/
+
+# Artefatti
 *.log
 Thumbs.db
 .DS_Store
-
-# Never send private keys in build context
-certs/*.key
-certs/*.pem
-certs/*.crt
+node_modules

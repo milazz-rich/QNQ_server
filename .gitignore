@@ -1,11 +1,17 @@
-# Private keys only (safe default)
-certs/*.key
-certs/*.pem
-certs/*.crt
+# --- Content mirrors per i test di carico: NON devono stare su GitHub ---
+# Cartelle pesanti (mirror HTTrack di siti reali). Ne teniamo tracciato solo
+# il README che spiega cosa metterci dentro.
+/content/*
+!/content/README.md
 
-# OS/editor artifacts
+# --- Certificati (chiavi/cert self-signed generati localmente) ---
+certs/*.key
+certs/*.crt
+certs/*.pem
+
+# --- Artefatti OS/editor ---
 Thumbs.db
 .DS_Store
 
-# Logs
+# --- Log ---
 *.log

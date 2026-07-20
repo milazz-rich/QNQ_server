@@ -1,0 +1,35 @@
+{
+	# Nessun ACME/Let's Encrypt: usiamo il nostro certificato self-signed.
+	auto_https off
+	# H2 (TCP) e H3/QUIC (UDP) dalla stessa istanza, piu' fallback HTTP/1.1.
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+:443 {
+	# Certificato self-signed dedicato al testing (vedi certs/).
+	tls /certs/milaz.it.crt /certs/milaz.it.key
+
+	encode gzip
+
+	# Mirror realistici per i test di carico: /content/<sito>/...
+	handle_path /content/* {
+		root * /srv/content
+		file_server browse
+	}
+
+	# Pagina minimale di confronto A/B sulla root /
+	handle {
+		root * /srv/benchmark
+		file_server
+	}
+
+	# Access log strutturato in JSON su stdout (docker logs qnq_caddy).
+	# Include request>proto (HTTP/2.0 | HTTP/3.0), ts, request>uri,
+	# duration (tempo di risposta) e status.
+	log {
+		output stdout
+		format json
+	}
+}
