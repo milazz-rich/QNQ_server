@@ -11,27 +11,31 @@ Non c'è logica applicativa: solo web server che servono contenuto statico su H2
 
 ```
 QNQ_server/
-├── docker-compose.yml    # 2 motori paralleli (profili) + portainer
+├── docker-compose.yml    # 3 motori paralleli (profili) + portainer
 ├── .env                  # porte host
 ├── benchmark/            # pagina minimale di confronto A/B  -> servita su /
 ├── content/              # mirror realistici (gitignored)    -> servita su /content/
 ├── config/
 │   ├── openlitespeed/    # Dockerfile + httpd_config.conf + vhconf.conf
-│   └── caddy/            # Dockerfile + Caddyfile
+│   ├── caddy/            # Dockerfile + Caddyfile
+│   └── nginx/            # Dockerfile (macbre/nginx-http3) + nginx.conf
 ├── certs/                # certificato self-signed (gitignored)
 └── scripts/gen-cert.sh   # rigenera il certificato self-signed
 ```
 
-## Motori: due profili paralleli, ognuno espone H2 **e** H3
+## Motori: tre profili paralleli, ognuno espone H2 **e** H3
 
-Entrambi i motori servono gli stessi contenuti esponendo **H2 (TCP) e H3/QUIC (UDP)
+I tre motori servono gli stessi contenuti esponendo **H2 (TCP) e H3/QUIC (UDP)
 dalla stessa istanza e config** — così il confronto H2 vs H3 non ha variabili
-confondenti dovute a server diversi. Si sceglie il motore con i profili Compose:
+confondenti dovute a server diversi. Il profilo `nginx` usa l'immagine community
+`macbre/nginx-http3` (nginx recente compilato con `--with-http_v3_module`), non un
+build da sorgente. Si sceglie il motore con i profili Compose:
 
 ```bash
 docker compose --profile ols   up -d --build   # solo OpenLiteSpeed  (host :8443)
 docker compose --profile caddy up -d --build   # solo Caddy          (host :8444)
-docker compose --profile all   up -d --build   # entrambi (confronto anche fra motori)
+docker compose --profile nginx up -d --build   # solo nginx          (host :8445)
+docker compose --profile all   up -d --build   # tutti (confronto anche fra motori)
 ```
 
 `portainer` (UI di gestione, ortogonale al benchmark) non ha profilo: parte sempre
@@ -40,10 +44,9 @@ su `:9443` e usa lo stesso certificato self-signed.
 Stop / restart / log:
 
 ```bash
-docker compose --profile all down            # ferma ols + caddy (portainer con: down --remove-orphans)
+docker compose --profile all down            # ferma ols + caddy + nginx (portainer: down --remove-orphans)
 docker compose restart ols                   # restart singolo motore
-docker logs -f qnq_caddy                      # access log JSON (Caddy, su stdout)
-docker exec qnq_ols tail -f /var/www/vhosts/localhost/logs/access.log   # access log OLS (file)
+docker logs -f qnq_nginx                      # log del motore (formato di default)
 ```
 
 ## Porte (`.env`)
@@ -52,9 +55,10 @@ docker exec qnq_ols tail -f /var/www/vhosts/localhost/logs/access.log   # access
 |-----------|-------------|-------------------|-----------------------|
 | ols       | qnq_ols     | `OLS_PORT`  8443  | H2 (tcp) + H3 (udp)   |
 | caddy     | qnq_caddy   | `CADDY_PORT` 8444 | H2 (tcp) + H3 (udp)   |
+| nginx     | qnq_nginx   | `NGINX_PORT` 8445 | H2 (tcp) + H3 (udp)   |
 | portainer | portainer   | `PORTAINER_PORT` 9443 | HTTPS UI          |
 
-Porte distinte per poter eseguire i due motori **in parallelo** e confrontarli.
+Porte distinte per poter eseguire i tre motori **in parallelo** e confrontarli.
 
 ## Endpoint
 
@@ -82,23 +86,15 @@ possa interrompere una campagna di misure. Generato da `scripts/gen-cert.sh`:
 
 Il backend esterno deve fidarsi del cert con `--cacert certs/milaz.it.crt` (curl
 altrimenti rifiuta un self-signed). Verificato: con `--cacert` la verifica passa
-(`ssl_verify_result=0`), senza serve `-k`. Per rigenerarlo: `bash scripts/gen-cert.sh`.
+(`ssl_verify_result=0`, anche usando `milaz.it` come hostname), senza serve `-k`.
+Per rigenerarlo: `bash scripts/gen-cert.sh` (poi `docker compose restart` dei motori).
 
-## Log strutturati (JSON, per richiesta)
+## Log
 
-- **Caddy** — access log JSON su **stdout** (`docker logs qnq_caddy`). Include
-  `request.proto` (`HTTP/2.0` | `HTTP/3.0`), `ts`, `request.uri`, `duration`
-  (tempo di risposta), `status`, `size`, più `tls.proto` (`h2`|`h3`). È la fonte
-  **affidabile** per il protocollo negoziato per-richiesta.
-- **OpenLiteSpeed** — access log JSON su file
-  (`/var/www/vhosts/localhost/logs/access.log`): `time`, `remote`, `request`,
-  `status`, `bytes`, `resp_us` (µs).
-  - Il valore di `logFormat` va **senza** virgolette esterne, altrimenti OLS
-    avvolge la riga in virgolette e produce JSON non valido.
-  - **Limite noto**: OLS marca le richieste **QUIC/HTTP3 come `HTTP/1.1`** nel campo
-    `request` (`%r`); da questo log non si distingue H2 da H3 in modo affidabile.
-    Per il protocollo negoziato usare Caddy, oppure misurare a livello di
-    connessione lato client.
+Nessun formato di log custom: ogni motore usa il **logging di default**. Caddy non
+abilita l'access log per-richiesta (solo log di runtime su stderr); OLS e nginx
+scrivono l'access log nel formato di default. Si leggono con `docker logs <container>`
+(nginx/Caddy) o `docker exec qnq_ols tail -f /var/www/vhosts/localhost/logs/access.log`.
 
 ## Decisioni del refactoring (2026-07-20)
 
@@ -106,20 +102,28 @@ altrimenti rifiuta un self-signed). Verificato: con `--cacert` la verifica passa
    `.gitignore` e rimossi dal tracking. La **storia Git è stata riscritta** per
    purgare tutti i vecchi mirror (automationexercise, demoblaze, lambdatest,
    parabank, prestashop) che gonfiavano `.git` a 772 MB, seguita da `force-push`.
-2. **Motore unico per H2 e H3** — eliminate le varianti ridondanti/rotte:
-   - `QUIC/nginx` era **rotta** (immagine `nginx` standard, senza modulo QUIC);
-   - le varianti nginx e la separazione http2/quic in container distinti sono state
-     rimosse. Ora ogni motore (OLS, Caddy) espone entrambi i protocolli da una sola
-     config, e i due motori restano selezionabili come profili paralleli.
+2. **Un solo motore espone sia H2 sia H3** — eliminata la separazione http2/quic in
+   container distinti e la vecchia `QUIC/nginx` **rotta** (immagine `nginx` standard,
+   senza modulo QUIC). Ogni motore espone entrambi i protocolli da una sola config e
+   resta selezionabile come profilo parallelo.
 3. **`prod` rimosso** — serviva il dominio reale `milaz.it` con Let's Encrypt su :443
    e andava in conflitto di porta con l'ex `http2_paths`. Fuori scopo per un banco
    test-only self-signed.
 4. **Let's Encrypt / `certbot` rimossi** — sostituiti dal cert self-signed dedicato.
    `portainer` è stato ripuntato dal cert LE al cert self-signed.
 
+### Aggiornamenti (2026-07-21)
+
+5. **Terzo motore: `nginx`** — aggiunto come profilo parallelo usando l'immagine
+   community `macbre/nginx-http3` (nginx 1.31 con `--with-http_v3_module`), non un
+   build da sorgente. H3 verificato empiricamente con `curl --http3-only`.
+6. **Log custom rimossi** — tolto il formato JSON per-richiesta da Caddy e OLS (non
+   usato; su OLS il logging del protocollo QUIC si era rivelato inaffidabile). Ogni
+   motore torna al logging di default.
+
 ## Ambiente
 
 - Host: Ubuntu 26.04 LTS, Docker Engine (`docker.service`). Tutto gira in container.
-- Per l'accesso dall'esterno servono aperte (host): `OLS_PORT`/`CADDY_PORT` in
-  **TCP e UDP** (H3 usa UDP) e `PORTAINER_PORT` in TCP. Verificare il firewall
+- Per l'accesso dall'esterno servono aperte (host): `OLS_PORT`/`CADDY_PORT`/`NGINX_PORT`
+  in **TCP e UDP** (H3 usa UDP) e `PORTAINER_PORT` in TCP. Verificare il firewall
   (`ufw`) di conseguenza.

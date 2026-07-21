@@ -1,8 +1,9 @@
 # Banco di prova per il confronto prestazionale HTTP/2 vs HTTP/3 (QUIC).
 #
-# Due motori paralleli, selezionabili via Docker Compose "profiles":
+# Tre motori paralleli, selezionabili via Docker Compose "profiles":
 #   - openlitespeed  -> profilo: ols
 #   - caddy          -> profilo: caddy
+#   - nginx          -> profilo: nginx   (immagine macbre/nginx-http3)
 # Ogni motore espone ENTRAMBI i protocolli (H2 su TCP, H3/QUIC su UDP) dalla
 # stessa istanza e config, cosi' il confronto H2 vs H3 non ha variabili
 # confondenti dovute a server diversi.
@@ -10,7 +11,8 @@
 # Avvio:
 #   docker compose --profile ols   up -d --build   # solo OpenLiteSpeed
 #   docker compose --profile caddy up -d --build   # solo Caddy
-#   docker compose --profile all   up -d --build   # entrambi (confronto motori)
+#   docker compose --profile nginx up -d --build   # solo nginx
+#   docker compose --profile all   up -d --build   # tutti (confronto motori)
 #
 # Certificato: self-signed dedicato al testing (vedi certs/ e scripts/gen-cert.sh).
 
@@ -39,6 +41,21 @@ services:
     ports:
       - "${CADDY_PORT:-8444}:443/tcp"
       - "${CADDY_PORT:-8444}:443/udp"
+    volumes:
+      - ./certs:/certs:ro
+      - ./benchmark:/srv/benchmark:ro
+      - ./content:/srv/content:ro
+    restart: unless-stopped
+
+  nginx:
+    profiles: ["nginx", "all"]
+    build:
+      context: .
+      dockerfile: config/nginx/Dockerfile
+    container_name: qnq_nginx
+    ports:
+      - "${NGINX_PORT:-8445}:443/tcp"
+      - "${NGINX_PORT:-8445}:443/udp"
     volumes:
       - ./certs:/certs:ro
       - ./benchmark:/srv/benchmark:ro

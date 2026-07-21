@@ -5,8 +5,9 @@
 #   - self-signed (nessun Let's Encrypt): niente rinnovi che possano interrompere
 #     una misura a meta';
 #   - validita' lunga (10 anni) cosi' non scade durante il progetto;
-#   - SAN per milaz.it, www.milaz.it, localhost e 127.0.0.1 cosi' e' usabile sia
-#     per nome sia in locale;
+#   - SAN per milaz.it, www.milaz.it, localhost e 127.0.0.1. milaz.it e'
+#     l'indirizzo STABILE con cui il backend esterno (senza IP fisso proprio)
+#     raggiunge questo host; localhost/127.0.0.1 servono per i test in locale;
 #   - la chiave e' volutamente leggibile (644) perche' e' un cert USA-E-GETTA di
 #     test e OpenLiteSpeed la legge come utente 'nobody' dentro al container.
 #

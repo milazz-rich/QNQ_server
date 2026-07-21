@@ -24,12 +24,4 @@
 		root * /srv/benchmark
 		file_server
 	}
-
-	# Access log strutturato in JSON su stdout (docker logs qnq_caddy).
-	# Include request>proto (HTTP/2.0 | HTTP/3.0), ts, request>uri,
-	# duration (tempo di risposta) e status.
-	log {
-		output stdout
-		format json
-	}
 }
