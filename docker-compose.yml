@@ -68,7 +68,7 @@ services:
     image: portainer/portainer-ce:latest
     container_name: portainer
     ports:
-      - "${PORTAINER_PORT:-9443}:9443"
+      - "${PORTAINER_PORT:-8080}:8080"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - portainer_data:/data

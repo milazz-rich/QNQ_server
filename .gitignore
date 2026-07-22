@@ -1,17 +1,26 @@
+```gitignore
+# --- Variabili d'ambiente ---
+# I file reali possono contenere configurazioni locali o dati sensibili.
+.env
+.env.*
+!.env.example
+
 # --- Content mirrors per i test di carico: NON devono stare su GitHub ---
-# Cartelle pesanti (mirror HTTrack di siti reali). Ne teniamo tracciato solo
-# il README che spiega cosa metterci dentro.
+# Cartelle pesanti con mirror HTTrack di siti reali.
+# Manteniamo tracciato soltanto il README esplicativo.
 /content/*
 !/content/README.md
 
-# --- Certificati (chiavi/cert self-signed generati localmente) ---
+# --- Certificati ---
+# Chiavi e certificati self-signed generati localmente.
 certs/*.key
 certs/*.crt
 certs/*.pem
 
+# --- Log ---
+*.log
+
 # --- Artefatti OS/editor ---
 Thumbs.db
 .DS_Store
-
-# --- Log ---
-*.log
+```
