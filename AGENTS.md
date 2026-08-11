@@ -121,9 +121,126 @@ scrivono l'access log nel formato di default. Si leggono con `docker logs <conta
    usato; su OLS il logging del protocollo QUIC si era rivelato inaffidabile). Ogni
    motore torna al logging di default.
 
-## Ambiente
+## Ambiente Docker
 
-- Host: Ubuntu 26.04 LTS, Docker Engine (`docker.service`). Tutto gira in container.
-- Per l'accesso dall'esterno servono aperte (host): `OLS_PORT`/`CADDY_PORT`/`NGINX_PORT`
-  in **TCP e UDP** (H3 usa UDP) e `PORTAINER_PORT` in TCP. Verificare il firewall
-  (`ufw`) di conseguenza.
+- Host: Ubuntu 26.04 LTS, bare metal (`systemd-detect-virt` → `none`), root filesystem
+  su partizione ext4 reale (`/dev/sdb5`) — non effimero, nessun cloud-init attivo.
+- Docker Engine (`docker.service`) esegue i tre motori come container.
+- `ufw` **non è installato** su questo host (rimosso in una manutenzione precedente).
+  Il filtraggio/forwarding è gestito direttamente con `iptables`/`netfilter-persistent`
+  (vedi sezione "Ambiente KVM" più sotto per il dettaglio completo).
+- Per l'accesso dall'esterno servono aperte: `OLS_PORT`/`CADDY_PORT`/`NGINX_PORT` in
+  **TCP e UDP** (H3 usa UDP) e `PORTAINER_PORT` in TCP.
+
+## Ambiente KVM (VM libvirt) — motori nativi in parallelo a Docker
+
+Oltre ai tre container Docker, lo stesso confronto H2/H3 gira anche su **tre VM
+libvirt native** (stesso trio di motori, ma installati direttamente nell'OS della VM
+via systemd, non containerizzati) — utile per misurare senza l'overhead/isolamento di
+Docker come variabile.
+
+| VM         | IP interna       | Motore (systemd)  | Porta host (NAT) |
+|------------|-------------------|--------------------|-------------------|
+| `vm-ols`   | 192.168.122.12    | `lshttpd.service`  | `9443`            |
+| `vm-caddy` | 192.168.122.13    | `caddy.service`    | `9444`            |
+| `vm-nginx` | 192.168.122.11    | `nginx.service`    | `9445`            |
+
+Le VM sono sulla rete NAT `default` di libvirt (`192.168.122.0/24`, gateway
+`192.168.122.1` = l'host), autostart abilitato (`virsh list --autostart --all`,
+symlink in `/etc/libvirt/qemu/autostart/`). Ogni VM serve da `/srv/content/` e
+`/srv/benchmark/` (ownership: `nobody:nogroup` su vm-ols, `caddy:caddy` su vm-caddy,
+`nginx:nginx` su vm-nginx). Per aggiungere/aggiornare contenuto: sincronizzare in
+staging su `~/deploy/content/<sito>/` (utente `tesi`, scrivibile), poi promuovere con
+`sudo cp -a` in `/srv/content/<sito>/` e `sudo chown -R` all'utente del motore.
+Accesso SSH alle VM: chiave dedicata `~/.ssh/vm_automation` (`ssh -i ~/.ssh/vm_automation tesi@<IP>`).
+
+### Come le porte 9443-9445 raggiungono le VM: NAT/DNAT su iptables
+
+L'host espone le VM sulla sua interfaccia LAN reale (`enp2s0`, IP `192.168.1.3`)
+tramite **regole DNAT in `iptables`** (non un reverse proxy):
+
+```
+PREROUTING: tcp/udp dpt:9443 -> DNAT 192.168.122.12:443   (vm-ols)
+PREROUTING: tcp/udp dpt:9444 -> DNAT 192.168.122.13:443   (vm-caddy)
+PREROUTING: tcp/udp dpt:9445 -> DNAT 192.168.122.11:443   (vm-nginx)
+FORWARD:    ACCEPT tcp/udp dpt:443 verso ciascuna delle tre IP delle VM
+```
+
+Persistenza: regole salvate in `/etc/iptables/rules.v4` (`sudo netfilter-persistent
+save`), ripristinate al boot dal servizio `netfilter-persistent.service` (enabled).
+
+### Diagnosi persistenza NAT (2026-08-11): causa e verifica
+
+**Sintomo riportato**: le regole NAT per 9443-9445 sembravano "perse" dopo un
+riavvio dell'host, nonostante fossero state salvate con `netfilter-persistent save`
+(pattern già visto in passato anche con l'autostart delle VM).
+
+**Cause escluse dopo indagine sistematica:**
+- *`netfilter-persistent` non abilitato/non eseguito* — escluso: `enabled`, gira
+  correttamente ad ogni boot, **prima** di Docker e libvirtd (`Before=network-pre.target`,
+  quindi molto presto nel boot).
+- *`ufw` in conflitto* — escluso: non è nemmeno installato su questo host.
+- *Filesystem effimero / host che si "resetta"* (per spiegare sia la perdita delle
+  regole NAT sia quella, separata, dell'autostart VM con un'unica causa a monte) —
+  escluso: host bare metal, ext4 reale, nessun cloud-init.
+- *Docker che sovrascrive la tabella `nat` condivisa* — Docker **tocca** il
+  sottosistema netfilter ad ogni avvio (log: `"Deleting nftables IPv4/IPv6 rules"`,
+  cancella/ricrea una propria tabella nftables `docker-bridges`), ma questa tabella è
+  **separata** da quella (`ip nat`, via `iptables-nft`) dove vivono le nostre regole
+  DNAT — verificato empiricamente (vedi sotto) che non le tocca, a patto che l'ordine
+  di boot resti "netfilter-persistent prima di Docker" (che è l'ordine attuale, non
+  imposto esplicitamente da una dipendenza systemd ma di fatto garantito da
+  `netfilter-persistent`'s `Before=network-pre.target` contro `docker.service`'s
+  `After=network-online.target`, molto più a valle nel boot).
+
+**Due insidie scoperte durante la diagnosi (probabile vera origine dei falsi
+allarmi passati), non collegate alla persistenza:**
+1. **`curl https://127.0.0.1:PORT/` non è un test valido per una regola DNAT in
+   `PREROUTING`** — il traffico generato localmente verso `127.0.0.1` non attraversa
+   `PREROUTING` come farebbe traffico arrivato da un'interfaccia reale. Un test del
+   genere può risultare "funzionante" solo per coincidenza (es. un processo terzo in
+   ascolto sulla stessa porta) o fallire sempre, a prescindere dallo stato reale delle
+   regole NAT.
+2. **NAT hairpin/loopback**: una richiesta originata **da una delle VM** (quindi
+   dalla stessa sottorete `192.168.122.0/24` delle VM di destinazione) verso l'IP
+   dell'host (`192.168.122.1:944x`) fallisce sempre con l'attuale configurazione,
+   perché manca una regola di masquerade per il traffico "a ferro di cavallo": la VM
+   di destinazione risponde direttamente alla VM sorgente (stessa rete L2),
+   bypassando l'host, e la risposta arriva "dalla persona sbagliata" (scartata con
+   RST). **Non riguarda un client realmente esterno** (fuori da 192.168.122.0/24, es.
+   un altro dispositivo LAN o un backend remoto), la cui risposta deve comunque
+   transitare dall'host come gateway — verificato che quel percorso funziona
+   correttamente. Conclusione pratica: **non testare mai queste porte dall'interno
+   delle VM stesse**; usare sempre un client su una rete diversa da `192.168.122.0/24`.
+
+**Verifica di persistenza eseguita (riavvio controllato reale, non solo restart di
+servizio):**
+- Stato pre-riavvio registrato: 6 regole DNAT + 6 regole FORWARD presenti, 3 VM
+  `running`, timestamp 2026-08-11 11:42:08 UTC.
+- `sudo reboot` eseguito realmente (confermato via `uptime`: host ripartito, boot
+  ~11:44:59 UTC, contro l'uptime precedente che risaliva a ore prima).
+- Ordine di boot osservato nei log (`journalctl -b`):
+  `netfilter-persistent` (11:44:59, ripristina le regole) → `libvirtd` (11:45:00) →
+  `docker` (11:45:01-06, "Deleting nftables... docker-bridges" — non correlato).
+- Post-riavvio: **tutte e 6 le regole DNAT e le 6 regole FORWARD presenti**, le 3 VM
+  **ripartite da sole** (autostart funzionante), i 4 container Docker ripartiti da
+  soli. **Connettività confermata funzionante da un client reale sulla LAN**
+  (`https://192.168.1.3:9443/`, `:9444/`, `:9445/`, testato da telefono/laptop dopo
+  il riavvio).
+
+**Se il problema si ripresenta, punto di partenza diagnostico (in ordine):**
+1. `sudo cat /etc/iptables/rules.v4 | grep 944` — le regole sono nel file salvato?
+   Se manca qualcosa: qualcuno ha fatto un `save` più recente senza quelle regole, o
+   il `save` originale non è mai andato a buon fine (ricreare e verificare con `cat`
+   che sia stato scritto).
+2. `systemctl is-enabled netfilter-persistent` + `sudo journalctl -b -u netfilter-persistent`
+   — il servizio è abilitato e ha effettivamente girato in questo boot?
+3. `sudo journalctl -b | grep -E 'netfilter|docker.service|libvirtd'` — l'ordine è
+   ancora "netfilter-persistent prima di Docker"? Se un aggiornamento di systemd o
+   del pacchetto Docker cambia l'ordine di avvio relativo, questa è la prima cosa da
+   ricontrollare.
+4. `sudo iptables -t nat -L PREROUTING -n --line-numbers | grep 944` e
+   `sudo iptables -L FORWARD -n | grep 192.168.122` — le regole sono effettivamente
+   caricate in kernel ora?
+5. **Testare da un client davvero esterno** (altro dispositivo LAN, mai da
+   `127.0.0.1` né dall'interno di una delle VM — vedi le due insidie sopra).
