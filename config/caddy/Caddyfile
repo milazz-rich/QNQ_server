@@ -13,6 +13,12 @@
 
 	encode gzip
 
+	# Alt-Svc esplicito: Caddy genera automaticamente h3=":443" (la porta su
+	# cui ascolta *dentro* il container), ma i client esterni raggiungono
+	# questo servizio sulla porta host reale (CADDY_PORT in .env, mappata da
+	# docker-compose). Questo header sovrascrive quello automatico.
+	header Alt-Svc "h3=\":8444\"; ma=2592000"
+
 	# Mirror realistici per i test di carico: /content/<sito>/...
 	handle_path /content/* {
 		root * /srv/content

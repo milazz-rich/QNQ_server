@@ -23,9 +23,13 @@ services:
       context: .
       dockerfile: config/openlitespeed/Dockerfile
     container_name: qnq_ols
+    # NB: a differenza di caddy/nginx, OLS ascolta internamente sulla stessa
+    # porta 8443 (non 443): il suo header Alt-Svc riflette sempre la porta
+    # del listener e non e' sovrascrivibile via config (vedi httpd_config.conf).
+    # Se OLS_PORT cambia, va aggiornata anche `address` nel listener.
     ports:
-      - "${OLS_PORT:-8443}:443/tcp"
-      - "${OLS_PORT:-8443}:443/udp"
+      - "${OLS_PORT:-8443}:8443/tcp"
+      - "${OLS_PORT:-8443}:8443/udp"
     volumes:
       - ./certs:/certs:ro
       - ./benchmark:/srv/benchmark:ro

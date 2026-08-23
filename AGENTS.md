@@ -228,6 +228,82 @@ servizio):**
   (`https://192.168.1.3:9443/`, `:9444/`, `:9445/`, testato da telefono/laptop dopo
   il riavvio).
 
+## Fix header Alt-Svc: porta interna vs porta esterna reale (2026-08-23)
+
+**Sintomo**: tutti e tre i motori, su tutti e sei gli endpoint (Docker + KVM),
+annunciavano `Alt-Svc: h3=":443"` — la porta HTTPS interna standard — invece
+della porta esterna reale su cui il client si e' effettivamente connesso
+(es. `:8444` per Caddy Docker, `:9444` per vm-caddy). Un client che segue
+correttamente la scoperta HTTP/3 via Alt-Svc (senza forzare esplicitamente il
+protocollo) tentava quindi la connessione QUIC sulla porta sbagliata e falliva.
+
+**Causa**: in tutti e sei i casi il motore ascolta internamente su `:443`
+(container Docker o VM), mentre e' Docker (`ports:`) o l'host (DNAT iptables,
+vedi sopra) a rimappare quella porta su quella esterna reale. Nessuno dei tre
+motori ha "consapevolezza" del NAT: Caddy e OpenLiteSpeed generano l'header
+Alt-Svc automaticamente in base alla porta del listener, non a quella con cui
+il client si e' effettivamente connesso; nginx qui aveva l'header impostato a
+mano, ma con un valore statico non aggiornato (`:443` invece della porta reale).
+
+**Fix per motore** (verificato empiricamente, vedi sotto):
+
+- **nginx** (Docker e KVM): l'header non e' auto-generato dal modulo HTTP/3 di
+  `macbre/nginx-http3` — va impostato a mano con `add_header Alt-Svc`. Bastava
+  correggere il valore statico: `h3=":443"` -> `h3=":8445"` (Docker,
+  [nginx.conf](config/nginx/nginx.conf)) risp. `h3=":9445"` (vm-nginx, file
+  live `/etc/nginx/conf.d/default.conf`). Nessun'altra modifica necessaria.
+- **Caddy** (Docker e KVM): Caddy genera l'header automaticamente in base alla
+  porta del blocco sito (`:443`), e non la porta reale. A differenza di OLS,
+  pero', un `header Alt-Svc "h3=\":<porta>\"; ma=2592000"` esplicito nel
+  Caddyfile **sovrascrive correttamente** quello automatico (testato: nessuna
+  duplicazione, il client vede solo il valore esplicito). Applicato in
+  [Caddyfile](config/caddy/Caddyfile) (Docker, `:8444`) e nel Caddyfile live
+  della VM `/etc/caddy/Caddyfile` (vm-caddy, `:9444`).
+- **OpenLiteSpeed** (Docker e KVM): **nessuna direttiva disponibile** per
+  disaccoppiare la porta annunciata in Alt-Svc da quella del listener — ne'
+  nella WebAdmin console ne' nei file di config diretti (verificato anche via
+  binary strings: non esiste una chiave tipo `altSvcPort`). Un tentativo di
+  sovrascrivere l'header con `extraHeaders` nel contesto del vhost **fallisce
+  silenziosamente**: OLS lo genera comunque e lo sostituisce a valle. L'unico
+  fix affidabile (confermato empiricamente) e' far ascoltare il listener
+  direttamente sulla porta esterna reale invece che su `:443`:
+  - Docker: `listener HTTPS { address *:8443 ... }` in
+    [httpd_config.conf](config/openlitespeed/httpd_config.conf) + mapping
+    porte in [docker-compose.yml](docker-compose.yml) cambiato da
+    `"${OLS_PORT:-8443}:443/..."` a `"${OLS_PORT:-8443}:8443/..."`. **Se
+    `OLS_PORT` cambia in `.env`, va aggiornato manualmente anche `address` nel
+    listener** (non c'e' templating/env-substitution nell'immagine).
+  - vm-ols: stessa modifica su `/usr/local/lsws/conf/httpd_config.conf`
+    (`address *:9443`), che ha richiesto **anche** l'aggiornamento della
+    regola DNAT su host (`9443 -> 192.168.122.12:443` diventa
+    `9443 -> 192.168.122.12:9443`), fatto dall'operatore umano (nessun sudo
+    interattivo disponibile nella sessione che ha applicato il fix).
+
+**Insidia scoperta durante l'aggiornamento della regola DNAT per vm-ols
+(2026-08-23), non collegata all'Alt-Svc ma alla struttura della chain
+FORWARD** — utile per futuri cambi di porta: le regole `ACCEPT` per
+vm-caddy/vm-nginx (dpt 443) sono posizionate **prima** delle chain
+`LIBVIRT_FWX/FWI/FWO` nella chain `FORWARD`; una nuova regola aggiunta con
+`iptables -A FORWARD ...` finisce invece **in fondo**, cioe' **dopo** quelle
+chain libvirt — che scartano il traffico prima che la nuova regola venga mai
+raggiunta (`Connection refused` anche con DNAT e listener corretti). Fix:
+inserire con `iptables -I FORWARD 3 ...` (stessa posizione delle regole
+esistenti), non semplicemente accodare con `-A`. Controllare sempre
+`iptables -L FORWARD -n -v --line-numbers` per verificare che le regole
+`ACCEPT` verso le VM restino sopra le chain `LIBVIRT_FW*`.
+
+**Verifica eseguita — tutti e sei gli endpoint confermati con la porta esterna
+corretta**:
+- Docker (tutti e tre): `curl -sI` conferma Alt-Svc con la porta corretta
+  (`:8443`/`:8444`/`:8445`); scoperta HTTP/3 end-to-end confermata con
+  `curl --alt-svc <cache> https://...` (due richieste, la seconda sale
+  automaticamente a HTTP/3 — **senza** `--http3` forzato) usando l'immagine
+  `ymuski/curl-http3` (curl locale non ha supporto HTTP/3 compilato).
+- KVM (tutti e tre, verificati da un client realmente esterno sulla LAN, non
+  dall'host stesso — vedi nota NAT hairpin sopra): `curl -sI -k
+  https://192.168.1.3:9443|9444|9445/` conferma Alt-Svc con la porta corretta
+  su vm-ols, vm-caddy, vm-nginx rispettivamente.
+
 **Se il problema si ripresenta, punto di partenza diagnostico (in ordine):**
 1. `sudo cat /etc/iptables/rules.v4 | grep 944` — le regole sono nel file salvato?
    Se manca qualcosa: qualcuno ha fatto un `save` più recente senza quelle regole, o
